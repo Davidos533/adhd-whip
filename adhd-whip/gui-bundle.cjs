@@ -9079,11 +9079,22 @@ function whipRecordingFor(strength) {
 }
 
 function createWhipSound() {
+  // Master volume for every whip sound: 1 = original loudness, lower = quieter.
+  let volume = 1;
   let context;
   let airNoise;
   let activeWhoosh;
+  let output;
   const buffers = new Map();
   const selections = new Map();
+  function destination() {
+    if (!output) {
+      output = context.createGain();
+      output.gain.value = volume;
+      output.connect(context.destination);
+    }
+    return output;
+  }
   return {
     unlock() {
       if (!globalThis.AudioContext) return;
@@ -9125,7 +9136,7 @@ function createWhipSound() {
       source.buffer = airNoise;
       source.connect(filter);
       filter.connect(gain);
-      gain.connect(context.destination);
+      gain.connect(destination());
       this.stopWhoosh();
       activeWhoosh = source;
       source.onended = () => {
@@ -9136,6 +9147,11 @@ function createWhipSound() {
     stopWhoosh() {
       activeWhoosh?.stop();
       activeWhoosh = undefined;
+    },
+    setVolume(level) {
+      const next = Number(level);
+      volume = Number.isFinite(next) ? Math.min(1, Math.max(0, next)) : volume;
+      if (output) output.gain.value = volume;
     },
     crack(strength) {
       if (context?.state !== "running" || typeof whipRecordings === "undefined") return;
@@ -9168,7 +9184,7 @@ function createWhipSound() {
       }
       const source = context.createBufferSource();
       source.buffer = sample;
-      source.connect(context.destination);
+      source.connect(destination());
       source.start();
     },
     dispose() {
@@ -9176,6 +9192,7 @@ function createWhipSound() {
       if (context && context.state !== "closed") void context.close().catch(() => {});
       context = undefined;
       airNoise = undefined;
+      output = undefined;
       buffers.clear();
       selections.clear();
     },
@@ -9542,7 +9559,7 @@ function createCowboyAnimation(stage, onFrame = () => {}, render = (target, line
 }
 
 const { Schema } = require("effect");
-const { Command, Ipc, Plugin, Slot } = require("@opencode/plugin/gui");
+const { Command, Ipc, Plugin, SettingsPage, Slot } = require("@opencode/plugin/gui");
 
 const hitCounter = Ipc.define({
   id: "adhd-whip.hits",
@@ -9716,6 +9733,27 @@ function makeStreak() {
   };
 }
 
+const VOLUME_KEY = "adhd-whip.volume";
+
+function readVolume() {
+  try {
+    const stored = localStorage.getItem(VOLUME_KEY);
+    if (stored === null) return 50;
+    const value = Number(stored);
+    return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 50;
+  } catch {
+    return 50;
+  }
+}
+
+function saveVolume(value) {
+  try {
+    localStorage.setItem(VOLUME_KEY, String(value));
+  } catch {
+    // Storage can be unavailable in an embedded preview.
+  }
+}
+
 module.exports = Plugin.define({
   main(ctx) {
     const stored = ctx.storage.store("hits", { schema: Schema.Number, initial: 0 });
@@ -9731,6 +9769,8 @@ module.exports = Plugin.define({
   },
   setup(ctx) {
     const { createEffect } = require("solid-js");
+    const savedVolume = readVolume();
+    const sound = createWhipSound();
     const overlay = document.createElement("div");
     const stage = document.createElement("pre");
     stage.setAttribute("aria-hidden", "true");
@@ -9776,9 +9816,11 @@ module.exports = Plugin.define({
       pointerEvents: "auto",
     });
     overlay.append(stage, countView.badge, streak.badge, cowboyButton);
+    sound.setVolume(savedVolume / 100);
+
     counter.on("milestone", count => celebrateMilestone(countView.badge, count));
 
-    const animation = createCowboyAnimation(stage, undefined, renderCowboyFrame, createWhipSound(), () => {
+    const animation = createCowboyAnimation(stage, undefined, renderCowboyFrame, sound, () => {
       streak.hit();
       void counter.increment({ signal: ctx.signal }).catch(error => {
         if (!ctx.signal.aborted) console.warn("Could not save the whip hit counter:", error);
@@ -9800,6 +9842,73 @@ module.exports = Plugin.define({
       bind: "f8",
       run: animation.play,
     });
+
+    if (ctx.ui?.SettingsLayout && ctx.ui.SettingsSection && ctx.ui.SettingsRow) {
+      ctx.add(SettingsPage, {
+        id: "adhd-whip",
+        title: "ADHD Whip",
+        entries: [
+          {
+            id: "adhd-whip.volume",
+            title: "Whip volume",
+            description: "Loudness of the cowboy's whip.",
+            keywords: "cowboy whip sound audio f8",
+          },
+        ],
+        render: () => {
+          const { createComponent } = require("solid-js");
+          return createComponent(ctx.ui.SettingsLayout, {
+            title: "ADHD Whip",
+            description: "A tiny ASCII cowboy for OpenCode Desktop.",
+            children: createComponent(ctx.ui.SettingsSection, {
+              title: "Sound",
+              children: createComponent(ctx.ui.SettingsRow, {
+                id: "adhd-whip.volume",
+                title: "Whip volume",
+                description: "Adjust how loud the whip sounds. The value is saved on this computer.",
+                children: makeVolumeControl(),
+              }),
+            }),
+          });
+        },
+      });
+    }
+
+    function makeVolumeControl() {
+      const wrap = document.createElement("div");
+      Object.assign(wrap.style, {
+        alignItems: "center",
+        display: "flex",
+        gap: "10px",
+      });
+      const input = document.createElement("input");
+      input.type = "range";
+      input.min = "0";
+      input.max = "100";
+      input.step = "5";
+      input.value = String(readVolume());
+      input.setAttribute("aria-label", "Whip volume");
+      Object.assign(input.style, {
+        accentColor: "#ffcd89",
+        cursor: "pointer",
+        width: "180px",
+      });
+      const value = document.createElement("span");
+      value.textContent = `${input.value}%`;
+      Object.assign(value.style, {
+        fontVariantNumeric: "tabular-nums",
+        minWidth: "4ch",
+        textAlign: "right",
+      });
+      input.addEventListener("input", () => {
+        const next = Number(input.value);
+        sound.setVolume(next / 100);
+        saveVolume(next);
+        value.textContent = `${next}%`;
+      });
+      wrap.append(input, value);
+      return wrap;
+    }
 
     function handleMiddleButton(event) {
       if (event.button !== 1 || !stage.isConnected) return;

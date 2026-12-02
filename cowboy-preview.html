@@ -78,11 +78,22 @@ function whipRecordingFor(strength) {
 }
 
 function createWhipSound() {
+  // Master volume for every whip sound: 1 = original loudness, lower = quieter.
+  let volume = 1;
   let context;
   let airNoise;
   let activeWhoosh;
+  let output;
   const buffers = new Map();
   const selections = new Map();
+  function destination() {
+    if (!output) {
+      output = context.createGain();
+      output.gain.value = volume;
+      output.connect(context.destination);
+    }
+    return output;
+  }
   return {
     unlock() {
       if (!globalThis.AudioContext) return;
@@ -124,7 +135,7 @@ function createWhipSound() {
       source.buffer = airNoise;
       source.connect(filter);
       filter.connect(gain);
-      gain.connect(context.destination);
+      gain.connect(destination());
       this.stopWhoosh();
       activeWhoosh = source;
       source.onended = () => {
@@ -135,6 +146,11 @@ function createWhipSound() {
     stopWhoosh() {
       activeWhoosh?.stop();
       activeWhoosh = undefined;
+    },
+    setVolume(level) {
+      const next = Number(level);
+      volume = Number.isFinite(next) ? Math.min(1, Math.max(0, next)) : volume;
+      if (output) output.gain.value = volume;
     },
     crack(strength) {
       if (context?.state !== "running" || typeof whipRecordings === "undefined") return;
@@ -167,7 +183,7 @@ function createWhipSound() {
       }
       const source = context.createBufferSource();
       source.buffer = sample;
-      source.connect(context.destination);
+      source.connect(destination());
       source.start();
     },
     dispose() {
@@ -175,6 +191,7 @@ function createWhipSound() {
       if (context && context.state !== "closed") void context.close().catch(() => {});
       context = undefined;
       airNoise = undefined;
+      output = undefined;
       buffers.clear();
       selections.clear();
     },
