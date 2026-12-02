@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cowboy Whip — ASCII Animation</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #211a16; color: #f6deb9; font: 1rem system-ui, sans-serif; }
+  main { max-width: 60rem; margin: 5vh auto; padding: 1rem; }
+  h1 { margin: 0 0 1rem; font: bold clamp(1.6rem, 5vw, 2.6rem) Georgia, serif; }
+  pre {
+    margin: 0; padding: 1.2em 0.6em; overflow-x: auto;
+    border: 1px solid #806448; background: #15100e;
+    font: clamp(3px, .9vw, 9px)/1.15 Consolas, "Courier New", monospace;
+    font-variant-ligatures: none;
+  }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: 1rem; }
+  button { min-height: 44px; padding: .5rem .8rem; font: inherit; font-weight: 600; cursor: pointer; }
+  #play { background: #f6deb9; color: #211a16; border: 1px solid #f6deb9; }
+  #next { background: transparent; color: inherit; border: 1px solid #a88c68; }
+  button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  output { display: block; min-height: 1.5em; margin-top: .75rem; color: #dbc7ad; }
+</style>
+<main>
+  <h1>Cowboy Whip</h1>
+  <pre id="stage" role="img" aria-label="A cowboy in the bottom-right corner cracks a long whip toward the left edge"></pre>
+  <div class="controls">
+    <button id="play" type="button">Play</button>
+    <button id="next" type="button">Next frame</button>
+  </div>
+  <output id="caption" aria-live="off"></output>
+  <noscript>Enable JavaScript to play the animation.</noscript>
+</main>
+<script src="adhd-whip/whip-recordings.js"></script>
+<script data-cowboy-engine>
+const cowboyLeftMargin = 66;
+const cowboyGridWidth = 100 + cowboyLeftMargin;
+const cowboyBodyColumn = 78 + cowboyLeftMargin;
+
+function renderCowboyFrame(stage, lines, colors = []) {
+  // Position runs on the character grid; fallback glyphs cannot shift later runs.
+  const content = stage.ownerDocument.createDocumentFragment();
+  for (const [index, line] of lines.entries()) {
+    const rowColors = colors[index] ?? [];
+    const row = stage.ownerDocument.createElement("span");
+    Object.assign(row.style, { display: "block", position: "relative", width: `${cowboyGridWidth}ch`, height: "1lh" });
+    for (const [start, end] of [[0, cowboyBodyColumn], [cowboyBodyColumn, line.length]]) {
+      let column = start;
+      while (column < end) {
+        const first = column++;
+        const color = rowColors[first];
+        const braille = /[\u2801-\u28ff]/.test(line[first]);
+        while (!braille && column < end && rowColors[column] === color && !/[\u2801-\u28ff]/.test(line[column])) {
+          column++;
+        }
+        const part = line.slice(first, column);
+        if (!part.trim()) continue;
+        const run = stage.ownerDocument.createElement("span");
+        Object.assign(run.style, { position: "absolute", left: `${first}ch`, top: "0" });
+        if (color) run.style.color = color;
+        if (braille) {
+          run.style.width = "1ch";
+          run.style.textAlign = "center";
+        }
+        run.textContent = part;
+        row.append(run);
+      }
+    }
+    content.append(row);
+  }
+  stage.replaceChildren(content);
+}
+
+function whipRecordingFor(strength) {
+  if (strength >= 6 / 7) return "hard";
+  if (strength >= 3 / 7) return "medium";
+  return "soft";
+}
+
+function createWhipSound() {
+  let context;
+  let airNoise;
+  let activeWhoosh;
+  const buffers = new Map();
+  const selections = new Map();
+  return {
+    unlock() {
+      if (!globalThis.AudioContext) return;
+      try {
+        context ??= new AudioContext();
+        if (context.state !== "running") void context.resume().catch(() => {});
+      } catch {
+        // Audio can be unavailable in an embedded preview.
+      }
+    },
+    whoosh(turnsPerSecond, remainingMs) {
+      if (context?.state !== "running") return;
+      const duration = Math.min(0.18, 0.65 / turnsPerSecond, remainingMs / 1000);
+      if (duration < 0.035) return;
+
+      if (!airNoise) {
+        airNoise = context.createBuffer(1, Math.ceil(context.sampleRate * 0.18), context.sampleRate);
+        const samples = airNoise.getChannelData(0);
+        for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+      }
+
+      const start = context.currentTime;
+      const peak = start + duration * 0.45;
+      const end = start + duration;
+      const filter = context.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.Q.value = 0.65;
+      filter.frequency.setValueAtTime(860, start);
+      filter.frequency.exponentialRampToValueAtTime(1960 + 280 * turnsPerSecond, peak);
+      filter.frequency.exponentialRampToValueAtTime(1140, end);
+
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(0, start);
+      const peakGain = Math.min(0.34, 0.17 + 0.025 * turnsPerSecond);
+      gain.gain.linearRampToValueAtTime(peakGain * 10 ** (-14 / 20), peak);
+      gain.gain.linearRampToValueAtTime(0, end);
+
+      const source = context.createBufferSource();
+      source.buffer = airNoise;
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(context.destination);
+      this.stopWhoosh();
+      activeWhoosh = source;
+      source.onended = () => {
+        if (activeWhoosh === source) activeWhoosh = undefined;
+      };
+      source.start(start, 0, duration);
+    },
+    stopWhoosh() {
+      activeWhoosh?.stop();
+      activeWhoosh = undefined;
+    },
+    crack(strength) {
+      if (context?.state !== "running" || typeof whipRecordings === "undefined") return;
+      const name = whipRecordingFor(strength);
+      const clips = whipRecordings[name];
+      const selection = selections.get(name) ?? { remaining: [], last: -1 };
+      if (!selection.remaining.length) selection.remaining = Array.from(clips.keys());
+      const choices = selection.remaining.length > 1
+        ? selection.remaining.filter(index => index !== selection.last)
+        : selection.remaining;
+      const index = choices[Math.floor(Math.random() * choices.length)];
+      selection.last = index;
+      selection.remaining.splice(selection.remaining.indexOf(index), 1);
+      selections.set(name, selection);
+
+      const key = `${name}:${index}`;
+      let sample = buffers.get(key);
+      if (!sample) {
+        const bytes = atob(clips[index]);
+        sample = context.createBuffer(2, bytes.length / 4, 44100);
+        for (let channel = 0; channel < 2; channel++) {
+          const samples = sample.getChannelData(channel);
+          for (let frame = 0; frame < samples.length; frame++) {
+            const offset = frame * 4 + channel * 2;
+            const unsigned = bytes.charCodeAt(offset) | (bytes.charCodeAt(offset + 1) << 8);
+            samples[frame] = (unsigned << 16 >> 16) / 32768;
+          }
+        }
+        buffers.set(key, sample);
+      }
+      const source = context.createBufferSource();
+      source.buffer = sample;
+      source.connect(context.destination);
+      source.start();
+    },
+    dispose() {
+      this.stopWhoosh();
+      if (context && context.state !== "closed") void context.close().catch(() => {});
+      context = undefined;
+      airNoise = undefined;
+      buffers.clear();
+      selections.clear();
+    },
+  };
+}
+
+function createCowboyAnimation(stage, onFrame = () => {}, render = (target, lines) => {
+  target.textContent = lines.join("\n");
+}, sound, onImpact = () => {}) {
+  const cowboy = String.raw`
+    .-\__/-.
+\__/---o----\__/
+   | >  > |
+   \  --  /
+    \_\/_/
+    /|\/|\
+     |  | \
+     [==]  '
+     /  \
+    /    \
+ __/|    |\__`.slice(1).split("\n");
+  const rainbow = ["#ff687c", "#ffab52", "#fff274", "#8aef92", "#6ae5ff", "#a5a1ff", "#ef94ff"];
+
+  const impact = [8, 11];
+  const releaseFrame = 3;
+  const impactFrame = 7;
+  const spinPause = 245;
+  const maxCharge = 7;
+  // Upper-body poses: lean back into the windup, forward through the hit, then settle.
+  const leanByFrame = [0, 1, 3, 2, 0, -1, -2, -3, -2, -1, 0, 1, 0];
+  const variants = [
+    { name: "Classic crack", arc: 0, shift: [0, 0], spread: [1, 1] },
+    { name: "High arc", arc: -3, shift: [1, -2], spread: [1, -1.25] },
+    { name: "Low wave", arc: 3, shift: [6, 2], spread: [1.45, 0.75] },
+  ];
+  // Offsets from the impact point: first a tight burst, then scattered flecks.
+  const bursts = {
+    crack: [
+      [0, 0, "*"], [-2, 0, "-"], [-3, -1, "\\"], [0, -2, "|"],
+      [2, -1, "/"], [4, 0, "+"], [-2, 2, "/"], [1, 2, "\\"],
+    ],
+    scatter: [
+      [-5, -2, "'"], [-3, -3, "+"], [1, -4, "."], [5, -2, "/"],
+      [7, 0, "o"], [-6, 1, "-"], [-4, 3, ","], [0, 4, ":"], [4, 3, "*"],
+    ],
+    fade: [
+      [-6, -3, "."], [3, -4, "'"], [9, -2, "."], [10, 1, ","],
+      [-6, 4, "."], [2, 5, "."], [6, 4, ","],
+    ],
+  };
+  const chargedSparks = [
+    [5, -3, "'"], [7, 2, "+"], [9, -3, "."], [2, 3, ","],
+    [11, 1, ":"], [3, -5, "*"], [13, -2, "."], [9, 4, "'"],
+  ];
+
+  // Whip points run from the handle to the tip, in [column, row] order.
+  const frames = [
+    { label: "Resting stance", ms: 120, whip: [[74,16], [66,17], [64,20], [73,21], [76,19], [71,18]] },
+    { label: "The whip rises", ms: 110, whip: [[76,13], [68,14], [61,17], [60,20], [65,20], [69,18]] },
+    { label: "Overhead windup", ms: 135, whip: [[89,13], [94,8], [90,5], [76,4], [65,6], [66,9], [73,10]] },
+    { label: "The loop moves forward", ms: 58, whip: [[85,12], [85,8], [76,7], [64,8], [54,8], [53,5], [61,3], [67,4]] },
+    { label: "The bend travels toward the tip", ms: 41, whip: [[78,12], [67,9], [55,8], [45,9], [41,7], [44,4], [52,3], [60,4]] },
+    { label: "The loop tightens", ms: 26, whip: [[75,12], [63,9], [48,8], [38,9], [32,8], [32,6], [39,4], [47,5]] },
+    { label: "The tip snaps straight", ms: 16, whip: [[73,13], [61,9], [48,7], [38,7], [29,6], [25,7], [26,8]] },
+    { label: "Sharp crack at the left edge", ms: 46, sparks: bursts.crack, tipTrail: true,
+      whip: [[73,14], [61,10], [45,7], [28,7], [16,8], impact] },
+    { label: "The tip drops", ms: 54, sparks: bursts.scatter,
+      whip: [[74,15], [63,13], [45,11], [27,10], [14,12], [8,16]] },
+    { label: "The whip sweeps low", ms: 75, sparks: bursts.fade,
+      whip: [[74,16], [61,17], [45,18], [30,20], [16,21], [12,19]] },
+    { label: "A loop forms below", ms: 85, whip: [[74,16], [62,19], [48,21], [32,21], [26,19], [33,17], [40,18]] },
+    { label: "The loop returns to the hand", ms: 100, whip: [[74,16], [65,19], [54,21], [45,20], [47,17], [57,17], [60,19]] },
+    { label: "The whip settles", ms: 110, whip: [[74,16], [68,17], [60,20], [65,21], [73,20], [72,18]] },
+  ];
+
+  let current = 0;
+  let hitCount = 0;
+  let rainbowStrike = false;
+  let displayedLoop;
+  let strike = -1;
+  let timer;
+  let mode = "idle";
+  let power = 0;
+  let charge = 0;
+  let lastClick = 0;
+  let spinUntil = 0;
+  let spinTime = 0;
+  let angle = 0;
+  let turnsPerSecond = 1.2;
+
+  function variantWhip(points, index, variant, extraReach) {
+    if (index < 3 || index > 11) return points;
+    const [handX] = points[0];
+    const [shiftX, shiftY] = variant.shift;
+    return points.map(([x, y]) => {
+      const reach = Math.max(0, Math.min(1, (handX - x) / (handX - impact[0])));
+      const arc = index <= impactFrame ? Math.sin(Math.PI * reach) * variant.arc : 0;
+      return [x + (shiftX - extraReach) * reach, y + shiftY * reach + arc];
+    });
+  }
+
+  function curveCells(points) {
+    const cells = [];
+    for (let index = 0; index < points.length - 1; index++) {
+      const start = points[index];
+      const end = points[index + 1];
+      const before = points[index - 1] ?? start;
+      const after = points[index + 2] ?? end;
+      const distance = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1]));
+      const steps = Math.max(1, Math.ceil(4 * distance));
+      for (let step = 0; step <= steps; step++) {
+        const t = step / steps;
+        const cell = start.map((value, axis) => {
+          // Catmull–Rom keeps the tangent smooth between adjacent segments.
+          const a = before[axis], b = value, c = end[axis], d = after[axis];
+          return Math.round(b + 0.5 * t * ((c - a) + t * (
+            2 * a - 5 * b + 4 * c - d + t * (3 * b - a - 3 * c + d)
+          )));
+        });
+        const last = cells.at(-1);
+        if (!last || last[0] !== cell[0] || last[1] !== cell[1]) cells.push(cell);
+      }
+    }
+    return cells;
+  }
+
+  function drawArm(hand, elbow, shoulder, draw) {
+    const cells = curveCells([hand, elbow, shoulder]);
+    cells.forEach(([x, y], index) => {
+      const [beforeX, beforeY] = cells[Math.max(0, index - 1)];
+      const [afterX, afterY] = cells[Math.min(cells.length - 1, index + 1)];
+      const dx = afterX - beforeX;
+      const dy = afterY - beforeY;
+      let glyph = "-";
+      if (dy !== 0) glyph = dx === 0 ? "|" : dx * dy > 0 ? "\\" : "/";
+      draw(y, x, glyph);
+    });
+  }
+
+  function drawWhip(points, draw) {
+    // Braille packs a 2 × 4 subpixel grid into one monospace character.
+    const bits = [[1, 2, 4, 64], [8, 16, 32, 128]];
+    const pixels = curveCells(points.map(([x, y]) => [x * 2 + 1, y * 4 + 2]));
+    const tiles = new Map();
+    for (const [x, y] of pixels) {
+      const column = Math.floor(x / 2);
+      const row = Math.floor(y / 4);
+      const key = `${column},${row}`;
+      const tile = tiles.get(key) ?? { column, row, mask: 0 };
+      tile.mask |= bits[x - column * 2][y - row * 4];
+      tiles.set(key, tile);
+    }
+    for (const { column, row, mask } of tiles.values()) {
+      draw(row, column, String.fromCharCode(0x2800 + mask));
+    }
+
+    // Only the first three cells after the fist represent the rigid handle.
+    const handle = curveCells(points.slice(0, 2)).slice(1, 4);
+    let [previousX, previousY] = points[0].map(Math.round);
+    for (const [x, y] of handle) {
+      const glyph = y === previousY ? "=" : x === previousX ? "|" : (x - previousX) * (y - previousY) > 0 ? "\\" : "/";
+      draw(y, x, glyph);
+      previousX = x;
+      previousY = y;
+    }
+  }
+
+  function show(index, spinningWhip) {
+    current = index;
+    displayedLoop = spinningWhip;
+    const frame = frames[index];
+    const variant = variants[Math.max(0, strike)];
+    const lean = spinningWhip ? 0.5 + 2.5 * Math.sin(angle) : leanByFrame[index];
+    const shoulderOffset = Math.round(lean * 0.7);
+    const normalReach = frames[impactFrame].whip[0][0] - impact[0] - variant.shift[0];
+    const baseReach = Math.round(normalReach * 1.3);
+    const chargedReach = Math.round(baseReach * (1 + 0.5 * power / maxCharge));
+    const extraReach = chargedReach - normalReach;
+    const rows = Array.from({ length: 23 }, () => Array(cowboyGridWidth).fill(" "));
+    const colors = [];
+    function paint(row, column, glyph, color) {
+      rows[row][column] = glyph;
+      if (color || colors[row]?.[column]) (colors[row] ??= [])[column] = color;
+    }
+    function draw(row, column, text, color) {
+      if (row < 0 || row >= rows.length) return;
+      for (const [offset, glyph] of [...text].entries()) {
+        const x = cowboyLeftMargin + column + offset;
+        if (glyph !== " " && x >= 0 && x < rows[row].length) paint(row, x, glyph, color);
+      }
+    }
+    const whip = spinningWhip ?? variantWhip(frame.whip, index, variant, extraReach);
+    const [hand] = whip;
+    if (frame.tipTrail) {
+      const [fromX, fromY] = variantWhip(frames[index - 1].whip, index - 1, variant, extraReach).at(-1);
+      const [toX, toY] = whip.at(-1);
+      // Sparse afterimage of the tip, behind the whip and the impact burst.
+      for (const fraction of [0.22, 0.38, 0.58, 0.83, 1]) {
+        const x = Math.round(toX + (fromX - toX) * fraction);
+        const y = Math.round(toY + (fromY - toY) * fraction);
+        draw(y, x, ".");
+      }
+    }
+    const shoulderX = (hand[0] > 84 ? 88 : 81) + shoulderOffset;
+    const elbow = [hand[0] + (shoulderX - hand[0]) * 0.7, Math.max(hand[1], 15)];
+    if (hand[1] === elbow[1]) elbow[1] += 1;
+    drawArm(hand, elbow, [shoulderX, 16], draw);
+    drawWhip(whip, draw);
+    draw(Math.round(hand[1]), Math.round(hand[0]), "o");
+    const [shiftX, shiftY] = variant.shift;
+    const [spreadX, spreadY] = variant.spread;
+    const sparks = frame.sparks
+      ? frame.sparks.concat(power ? chargedSparks.slice(0, 3 + power) : [])
+      : [];
+    const colorfulImpact = hitCount >= 200 || rainbowStrike;
+    for (const [i, [dx, dy, glyph]] of sparks.entries()) {
+      const x = impact[0] + shiftX - extraReach + Math.round(dx * spreadX);
+      const y = impact[1] + shiftY + Math.round(dy * spreadY);
+      draw(y, x, glyph, colorfulImpact ? rainbow[(i + index) % rainbow.length] : undefined);
+    }
+    const headOffset = Math.round(lean);
+    cowboy.forEach((line, row) => {
+      // Taper the lean toward the belt; the hips, legs and boots stay planted.
+      const offset = row < 5 ? headOffset : row === 5 ? shoulderOffset : row === 6 ? Math.round(lean * 0.3) : 0;
+      let color;
+      if (row === 4 && hitCount >= 10) color = "#ff4a56";
+      if (row === 10 && hitCount >= 50) color = "#754625";
+      if (row < 2 && hitCount >= 100) color = "#82512e";
+      const start = line.length - line.trimStart().length;
+      for (let column = start; column < line.length; column++) {
+        const glyph = line[column];
+        paint(row + 11, cowboyBodyColumn + offset + column, glyph, glyph === " " ? undefined : color);
+      }
+    });
+    render(stage, rows.map(row => row.join("")), colors);
+    onFrame(spinningWhip
+      ? `Spinning · Charge ${charge} / ${maxCharge}`
+      : `${index + 1} / ${frames.length} — ${frame.label} · ${variant.name}${power ? " · Charged strike" : ""}`);
+  }
+
+  function advanceStrike() {
+    if (current + 1 < frames.length) {
+      playStrike(current + 1);
+      return;
+    }
+    power = 0;
+    if (charge) {
+      strike = (strike + 1) % variants.length;
+      startSpin();
+    } else {
+      mode = "idle";
+      show(0);
+    }
+  }
+
+  function playStrike(index) {
+    mode = "strike";
+    if (index === impactFrame) rainbowStrike = hitCount >= 199;
+    show(index);
+    if (index === impactFrame) {
+      onImpact();
+      sound?.crack(power / maxCharge);
+    }
+    let delay = frames[index].ms;
+    if (power && index >= releaseFrame && index < impactFrame) {
+      delay = Math.max(12, Math.round(delay / (1 + 0.75 * power / maxCharge)));
+    }
+    if (charge && index >= impactFrame) delay = Math.max(16, delay / 3);
+    if (power && index === impactFrame) delay += 12;
+    timer = setTimeout(advanceStrike, delay);
+  }
+
+  function spin() {
+    const now = performance.now();
+    if (now >= spinUntil) {
+      power = charge;
+      charge = 0;
+      playStrike(releaseFrame);
+      return;
+    }
+
+    const revolution = 2 * Math.PI;
+    const previousTurn = Math.floor(angle / revolution);
+    angle += Math.min(50, now - spinTime) * turnsPerSecond * revolution / 1000;
+    spinTime = now;
+    if (Math.floor(angle / revolution) > previousTurn) {
+      sound?.whoosh?.(turnsPerSecond, spinUntil - now);
+    }
+    const hand = [79 + 3 * Math.cos(angle + 1), 12 + 2 * Math.sin(angle + 1)];
+    const loop = [hand];
+    for (let i = 0; i < 9; i++) {
+      const phase = angle - i * 0.6;
+      const radius = 12 + i * 1.5;
+      loop.push([66 + radius * Math.cos(phase), 7 + 3.4 * Math.sin(phase)]);
+    }
+    show(2, loop);
+    timer = setTimeout(spin, Math.min(24, spinUntil - now));
+  }
+
+  function startSpin() {
+    mode = "spin";
+    power = 0;
+    angle = 0;
+    spinTime = performance.now();
+    spinUntil = Math.max(lastClick + spinPause, spinTime + 120);
+    sound?.whoosh?.(turnsPerSecond, spinUntil - spinTime);
+    spin();
+  }
+
+  function play() {
+    sound?.unlock();
+    const now = performance.now();
+    if (mode === "idle") {
+      lastClick = now;
+      charge = 0;
+      power = 0;
+      strike = (strike + 1) % variants.length;
+      playStrike(1);
+      return;
+    }
+
+    const joiningWindup = mode === "strike" && current < impactFrame && !power;
+    charge = Math.min(maxCharge, charge + (joiningWindup ? 2 : 1));
+    const clickTempo = Math.min(4.6, Math.max(1.2, 290 / Math.max(55, now - lastClick)));
+    turnsPerSecond = clickTempo * (1 + 0.5 * charge / maxCharge);
+    lastClick = now;
+    if (mode === "spin") {
+      spinUntil = now + spinPause;
+    } else if (current < impactFrame) {
+      clearTimeout(timer);
+      startSpin();
+    } else if (charge === 1) {
+      clearTimeout(timer);
+      timer = setTimeout(advanceStrike, 16);
+    }
+  }
+
+  function stop() {
+    clearTimeout(timer);
+    if (mode === "spin") sound?.stopWhoosh?.();
+    mode = "idle";
+    power = 0;
+    charge = 0;
+    rainbowStrike = false;
+  }
+
+  show(0);
+  return {
+    play,
+    setHitCount(count) {
+      const outfitChanged = [10, 50, 100, 200].some(threshold => (count >= threshold) !== (hitCount >= threshold));
+      hitCount = count;
+      if (outfitChanged) show(current, displayedLoop);
+    },
+    next() {
+      stop();
+      show((current + 1) % frames.length);
+    },
+    stop() {
+      stop();
+      sound?.dispose();
+    },
+  };
+}
+</script>
+<script>
+let previewHits = 0;
+const preview = createCowboyAnimation(document.querySelector("#stage"), text => {
+  document.querySelector("#caption").textContent = text;
+}, renderCowboyFrame, createWhipSound(), () => preview.setHitCount(++previewHits));
+document.querySelector("#play").addEventListener("click", preview.play);
+document.querySelector("#next").addEventListener("click", preview.next);
+</script>
+</html>

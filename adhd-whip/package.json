@@ -1,0 +1,12 @@
+{
+  "name": "adhd-whip",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "exports": {
+    "./gui-experimental": "./gui-bundle.cjs"
+  },
+  "scripts": {
+    "build": "node build.cjs"
+  }
+}
