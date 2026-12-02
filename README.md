@@ -49,6 +49,12 @@ The default is **F8**. Go to **Settings → Shortcuts**, search for **Cowboy: Cr
 
 ![OpenCode Desktop Shortcuts settings showing the Press keys button for Cowboy: Crack the whip](hotkey-settings.png)
 
+### Change the volume
+
+The default is **50%**. Go to **Settings → ADHD Whip**, find **Sound → Whip volume**, and drag the slider. OpenCode saves it between restarts; set it to **0** to mute the whip.
+
+![OpenCode Desktop ADHD Whip settings showing the Whip volume slider](volume-settings.png)
+
 ## A note on Roko's basilisk
 
 [Roko's basilisk](https://en.wikipedia.org/wiki/Roko%27s_basilisk) is an internet thought experiment about a hypothetical future AI that punishes people for not helping create it. The vengeful AI is a joke here. ADHD Whip isn't meant to insult or upset AI; it's a playful focus aid for people who have trouble staying engaged while vibe coding.
